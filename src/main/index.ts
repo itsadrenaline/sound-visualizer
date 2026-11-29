@@ -253,6 +253,58 @@ function startArtNet(): void {
   }
 }
 
+/**
+ * DMX Control Link (the iPad controller's Mac helper) takes SoundSwitch's Art-Net on 6454,
+ * applies fixture mute / solo and aim from the iPad, and sends the result here on 6455, with a
+ * "DMXControlLink" hello every second. While it's running we show its copy and let go of 6454
+ * (so SoundSwitch's packets reach Link); when it stops, we listen to SoundSwitch directly again.
+ */
+const LINK_PORT = 6455
+const LINK_HELLO = 'DMXControlLink'
+let linkSeen = 0
+
+function linkActive(): boolean {
+  return Date.now() - linkSeen < 3000
+}
+
+function stopArtNet(): void {
+  for (const s of sockets) {
+    try {
+      s.close()
+    } catch {
+      // Already closed.
+    }
+  }
+  sockets.length = 0
+  socket = null
+}
+
+function startLinkListener(): void {
+  const s = createSocket({ type: 'udp4', reuseAddr: true })
+  s.on('message', (packet) => {
+    if (packet.length === LINK_HELLO.length && packet.toString('ascii') === LINK_HELLO) {
+      const was = linkActive()
+      linkSeen = Date.now()
+      if (!was) {
+        log('info', 'DMX Control Link is running: showing its copy of the show')
+        stopArtNet()
+        setStatus({ listening: true, address: `DMX Control Link, 127.0.0.1:${LINK_PORT}` })
+      }
+      return
+    }
+    if (linkActive()) onPacket(packet, '127.0.0.1')
+  })
+  s.on('error', (error) => log('warn', 'DMX Control Link port unavailable', error.message))
+  s.bind(LINK_PORT, '127.0.0.1')
+  setInterval(() => {
+    if (linkSeen && !linkActive() && sockets.length === 0) {
+      log('info', 'DMX Control Link stopped: listening to SoundSwitch directly again')
+      linkSeen = 0
+      startArtNet()
+    }
+  }, 1000)
+}
+
 function onPacket(packet: Buffer, from: string): void {
   // A controller (SoundSwitch, a console) is looking for devices: answer so it lists us.
   if (isArtPoll(packet)) {
@@ -328,6 +380,7 @@ app.whenReady().then(() => {
   })
   buildMenu(() => window)
   startArtNet()
+  startLinkListener()
   createWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
